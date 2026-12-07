@@ -9,6 +9,7 @@ import com.vineyard.editoraPRO.app.data.local.PreferencesManager
 import com.vineyard.editoraPRO.app.data.remote.GeminiClient
 import com.vineyard.editoraPRO.app.domain.engine.GlShaderRunner
 import com.vineyard.editoraPRO.app.domain.engine.QuickJsRunner
+import com.vineyard.editoraPRO.app.domain.export.ImageExporter
 import com.vineyard.editoraPRO.app.domain.export.VideoExporter
 import com.vineyard.editoraPRO.app.domain.qa.VisualQaManager
 import com.vineyard.editoraPRO.app.domain.vision.SmartSegmenter
@@ -47,7 +48,7 @@ class EditoraApp : Application(), ImageLoaderFactory {
             }
             .crossfade(true)
             .build()
-    }
+        }
 }
 
 class StudioServiceContainer(
@@ -59,6 +60,7 @@ class StudioServiceContainer(
     val glShaderRunner = GlShaderRunner()
     val quickJsRunner = QuickJsRunner(smartSegmenter, glShaderRunner, onLog = onLog)
     val videoExporter = VideoExporter(app)
+    val imageExporter = ImageExporter(app)
     val visualQaManager = VisualQaManager(app.geminiClient, quickJsRunner, videoExporter)
 
     fun release() {
