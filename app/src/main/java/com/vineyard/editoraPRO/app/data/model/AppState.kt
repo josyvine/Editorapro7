@@ -85,6 +85,8 @@ data class AppState(
     val stage1Monitor: ProcessMonitorState = ProcessMonitorState(),
 
     // Step 2: Media & Prompt
+    val outputMode: OutputMode = OutputMode.VIDEO,
+    val targetImageFormat: ImageExportFormat = ImageExportFormat.PNG,
     val userClips: List<ClipAsset> = emptyList(),
     val customAudioName: String = "",
     val customAudioDurationSec: Float = 0f,
@@ -119,6 +121,8 @@ data class AppState(
     val exportStatusText: String = "",
     val exportedVideoFile: File? = null,
     val exportedVideoUri: Uri? = null,
+    val exportedImageFile: File? = null,
+    val exportedImageUri: Uri? = null,
 
     // Smooth Preview Proxy & Instant Cached Download State
     val previewProxyFile: File? = null,
