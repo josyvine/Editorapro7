@@ -3,6 +3,9 @@
     <cache-path
         name="media_cache"
         path="." />
+    <cache-path
+        name="exported_images"
+        path="images/" />
     <files-path
         name="exported_videos"
         path="exports/" />
