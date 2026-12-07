@@ -27,10 +27,12 @@ import com.vineyard.editoraPRO.app.data.model.CustomVisionModelInfo
 import com.vineyard.editoraPRO.app.data.model.CustomVisionModelType
 import com.vineyard.editoraPRO.app.data.model.CustomVisionSlotProfile
 import com.vineyard.editoraPRO.app.data.model.GeminiPart
+import com.vineyard.editoraPRO.app.data.model.ImageExportFormat
 import com.vineyard.editoraPRO.app.data.model.MainTab
 import com.vineyard.editoraPRO.app.data.model.MaskCorrectionPin
 import com.vineyard.editoraPRO.app.data.model.MaskPinMode
 import com.vineyard.editoraPRO.app.data.model.ModelPricingRule
+import com.vineyard.editoraPRO.app.data.model.OutputMode
 import com.vineyard.editoraPRO.app.data.model.PcmAudioBuffer
 import com.vineyard.editoraPRO.app.data.model.ProcessMonitorState
 import com.vineyard.editoraPRO.app.data.model.ProviderMode
@@ -1636,6 +1638,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- Step 2: User Media, Audio & Prompts ----
 
+    fun setOutputMode(mode: OutputMode) {
+        _uiState.update { st ->
+            st.copy(
+                outputMode = mode,
+                targetImageFormat = resolveTargetImageFormat(st.userClips)
+            )
+        }
+        appendLog("Output mode switched → ${mode.label}")
+        showToast("Output mode: ${mode.label}")
+    }
+
+    private fun resolveTargetImageFormat(clips: List<ClipAsset>): ImageExportFormat {
+        val primaryImage = clips.firstOrNull { it.isImage }
+        return ImageExportFormat.fromClip(primaryImage)
+    }
+
     fun addUserClips(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
@@ -1705,7 +1723,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (newClips.isNotEmpty()) {
                 services.quickJsRunner.clearVisionCaches()
-                _uiState.update { it.copy(userClips = it.userClips + newClips) }
+                _uiState.update { st ->
+                    val nextClips = st.userClips + newClips
+                    st.copy(
+                        userClips = nextClips,
+                        targetImageFormat = resolveTargetImageFormat(nextClips)
+                    )
+                }
             }
         }
     }
@@ -1719,7 +1743,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val updatedList = st.userClips.toMutableList().apply { removeAt(index) }
                 st.copy(
                     userClips = updatedList,
-                    userClipTrackingReports = st.userClipTrackingReports - removedId
+                    userClipTrackingReports = st.userClipTrackingReports - removedId,
+                    targetImageFormat = resolveTargetImageFormat(updatedList)
                 )
             }
         }
@@ -1728,7 +1753,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun sortUserClipsByName() {
         _uiState.update { st ->
             if (st.userClips.size <= 1) st
-            else st.copy(userClips = st.userClips.sortedBy { it.name.lowercase(Locale.US) })
+            else {
+                val sorted = st.userClips.sortedBy { it.name.lowercase(Locale.US) }
+                st.copy(
+                    userClips = sorted,
+                    targetImageFormat = resolveTargetImageFormat(sorted)
+                )
+            }
         }
         appendLog("Sorted user clips A→Z by filename.")
         showToast("Clips sorted by name")
@@ -1742,7 +1773,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val mutable = st.userClips.toMutableList()
                 val item = mutable.removeAt(fromIndex)
                 mutable.add(toIndex, item)
-                st.copy(userClips = mutable)
+                st.copy(
+                    userClips = mutable,
+                    targetImageFormat = resolveTargetImageFormat(mutable)
+                )
             }
         }
     }
@@ -1797,6 +1831,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun buildExternalAiStudioPrompt(): String {
         val cur = _uiState.value
+        val imgFormat = resolveTargetImageFormat(cur.userClips)
         val refTrack = if (cur.includeTrackingInPrompts) cur.refTrackingReport else null
         val clipTrackings = if (cur.includeTrackingInPrompts) {
             cur.userClips.mapIndexedNotNull { idx, clip ->
@@ -1819,9 +1854,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             customAudioDurationSec = cur.customAudioDurationSec,
             customAudioBeats = cur.customAudioBeats,
             refTracking = refTrack,
-            userClipTracking = clipTrackings
+            userClipTracking = clipTrackings,
+            outputMode = cur.outputMode,
+            imageFormat = imgFormat
         )
-        appendLog("Built AI Studio Web Prompt Pack (${cur.userClips.size} aligned clip(s), refAudio=${cur.refFile != null}, refTracked=${refTrack != null}, clipTracked=${clipTrackings.size}).")
+        appendLog("Built AI Studio Web Prompt Pack (mode=${cur.outputMode.label}, ${cur.userClips.size} aligned clip(s), refAudio=${cur.refFile != null}, refTracked=${refTrack != null}, clipTracked=${clipTrackings.size}).")
         return pack
     }
 
@@ -1847,6 +1884,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             syncCrashCheckpoint("Stage 2: Offline Script Import", inProgress = true, forceFlush = true)
             try {
                 val cur = _uiState.value
+                val isImageMode = cur.outputMode == OutputMode.IMAGE
+                val imgFormat = resolveTargetImageFormat(cur.userClips)
                 val parsed = ExternalStudioScriptHelper.parseExternalScript(trimmed, geminiClient)
                 val planJson = parsed.plan
                 val firstClip = cur.userClips.firstOrNull()
@@ -1863,22 +1902,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val ah = if (planJson.aspectHeight > 0) planJson.aspectHeight else fallbackH
                 val (canvasW, canvasH) = computeCanvasSize(aw, ah, cur.maxCanvasEdge)
 
-                val durationSec = max(
-                    1f,
-                    when {
-                        planJson.totalDurationSec > 0.2 -> planJson.totalDurationSec.toFloat()
-                        cur.refDurationSec > 0.2f -> cur.refDurationSec
-                        cur.customAudioDurationSec > 0.2f -> cur.customAudioDurationSec
-                        firstClip != null && !firstClip.isImage && firstClip.durationSec > 0.2f -> firstClip.durationSec
-                        else -> 10f
-                    }
-                )
+                val durationSec = if (isImageMode) {
+                    1f
+                } else {
+                    max(
+                        1f,
+                        when {
+                            planJson.totalDurationSec > 0.2 -> planJson.totalDurationSec.toFloat()
+                            cur.refDurationSec > 0.2f -> cur.refDurationSec
+                            cur.customAudioDurationSec > 0.2f -> cur.customAudioDurationSec
+                            firstClip != null && !firstClip.isImage && firstClip.durationSec > 0.2f -> firstClip.durationSec
+                            else -> 10f
+                        }
+                    )
+                }
 
                 _uiState.update {
                     it.copy(
                         canvasWidth = canvasW,
                         canvasHeight = canvasH,
                         totalDurationSec = durationSec,
+                        targetImageFormat = imgFormat,
                         editPlan = planJson.editPlan,
                         blueprintJsonText = prettyJson.encodeToString(planJson),
                         pipelineCodeText = parsed.code,
@@ -1886,7 +1930,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 syncCrashCheckpoint("Stage 2: Offline Validate (${canvasW}x${canvasH})", inProgress = true, forceFlush = true)
-                tracker.setStatus("Initializing QuickJS & validating frames...", 0.5f)
+                tracker.setStatus("Initializing QuickJS & validating ${if (isImageMode) "image" else "frames"}...", 0.5f)
 
                 services.quickJsRunner.setActiveMaskPins(emptyList())
                 services.quickJsRunner.compileAndInitPipeline(
@@ -1896,13 +1940,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     editPlan = planJson.editPlan
                 )
 
-                val probeTimes = services.quickJsRunner.buildValidationProbeTimes(durationSec, planJson.editPlan)
+                val probeTimes = if (isImageMode) {
+                    listOf(0f)
+                } else {
+                    services.quickJsRunner.buildValidationProbeTimes(durationSec, planJson.editPlan)
+                }
                 var visibleFrames = 0
                 var flatDetail = ""
                 for ((idx, tt) in probeTimes.withIndex()) {
                     ensureActive()
                     val bmp = services.quickJsRunner.renderFrame(canvasW, canvasH, tt, durationSec)
-                    val stats: FramePixelStats = FrameExtractor.measureFrameStats(bmp)
+                    val stats: FramePixelStats = FrameExtractor.measureFrameStats(bmp, alphaAware = isImageMode)
                     val hasPixels = stats.nonBlackPct >= 1 && stats.flatPct < 96
                     if (hasPixels) visibleFrames++
                     else if (stats.flatPct >= 96) {
@@ -1912,7 +1960,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     appendLog("Offline validation t=${"%.2f".format(tt)}s (visibleContent=$hasPixels, nonBlack=${stats.nonBlackPct}%, flat=${stats.flatPct}%)")
                 }
 
-                if (visibleFrames < max(2, ceil(probeTimes.size * 0.5).toInt())) {
+                val minVisibleFrames = if (isImageMode) 1 else max(2, ceil(probeTimes.size * 0.5).toInt())
+                if (visibleFrames < minVisibleFrames) {
                     throw IllegalStateException(
                         if (flatDetail.isNotEmpty()) {
                             "Offline validation: rendered output was a $flatDetail across test timestamps."
@@ -1924,12 +1973,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
                 invalidateRenderedVideoCaches()
                 bakedPinIds = emptyList()
-                val previewStart = min(durationSec * 0.5f, 2.0f)
+                val previewStart = if (isImageMode) 0f else min(durationSec * 0.5f, 2.0f)
                 _uiState.update {
                     it.copy(
                         isRenderReady = true,
                         totalDurationSec = durationSec,
                         currentTimeSec = previewStart,
+                        targetImageFormat = imgFormat,
                         step2Done = true,
                         isMaskEditActive = false,
                         maskCorrectionPins = emptyList(),
@@ -1937,9 +1987,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 drawFrameAtTime(previewStart)
-                tracker.finish("Offline script ready! Tap Next: Render → to preview & export.", true)
-                appendLog("Offline script ready (${canvasW}x${canvasH}, ${"%.2f".format(durationSec)}s, refAudio=${refAudioBuffer != null}, customAudio=${customAudioBuffer != null}).")
-                showToast("Offline script ready (No API)!")
+                if (isImageMode) {
+                    tracker.finish("Offline image edit ready! Tap Next: Render → to preview & export ${imgFormat.label}.", true)
+                    appendLog("Offline image edit ready (${canvasW}x${canvasH}, format=${imgFormat.label}).")
+                    showToast("Offline image ready (No API)!")
+                } else {
+                    tracker.finish("Offline script ready! Tap Next: Render → to preview & export.", true)
+                    appendLog("Offline script ready (${canvasW}x${canvasH}, ${"%.2f".format(durationSec)}s, refAudio=${refAudioBuffer != null}, customAudio=${customAudioBuffer != null}).")
+                    showToast("Offline script ready (No API)!")
+                }
             } catch (e: CancellationException) {
                 tracker.finish("Cancelled by user.", success = false)
                 appendLog("Offline script execution cancelled.")
@@ -1979,10 +2035,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         activeStageJob = viewModelScope.launch {
-            tracker.start(this, "Preparing AI director edit...")
-            syncCrashCheckpoint("Stage 2: Edit Generation", inProgress = true, forceFlush = true)
+            val startModeLabel = if (st.outputMode == OutputMode.IMAGE) "AI image edit" else "AI director edit"
+            tracker.start(this, "Preparing $startModeLabel...")
+            syncCrashCheckpoint("Stage 2: Edit Generation (${st.outputMode.label})", inProgress = true, forceFlush = true)
             try {
                 val cur = _uiState.value
+                val isImageMode = cur.outputMode == OutputMode.IMAGE
+                val imgFormat = resolveTargetImageFormat(cur.userClips)
                 val hasRef = cur.refAnalysis != null
                 val refTrack = if (cur.includeTrackingInPrompts) cur.refTrackingReport else null
                 val clipTrackings = if (cur.includeTrackingInPrompts) {
@@ -2002,7 +2061,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         clips = cur.userClips,
                         customAudioBeats = cur.customAudioBeats,
                         refTracking = refTrack,
-                        userClipTracking = clipTrackings
+                        userClipTracking = clipTrackings,
+                        outputMode = cur.outputMode,
+                        imageFormat = imgFormat
                     )
                 } else {
                     StagePromptFactory.buildStage2NoRefPrompt(
@@ -2011,12 +2072,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         customAudioName = cur.customAudioName,
                         customAudioDurationSec = cur.customAudioDurationSec,
                         customAudioBeats = cur.customAudioBeats,
-                        userClipTracking = clipTrackings
+                        userClipTracking = clipTrackings,
+                        outputMode = cur.outputMode,
+                        imageFormat = imgFormat
                     )
                 }
 
                 val assetParts = InspectionSheetBuilder.buildUserAssetParts(cur.userClips)
-                appendLog("Sending Stage 2 request (${if (hasRef) "With Ref" else "Prompt/Media Mode"} + ${cur.userClips.size} asset(s)) to Gemini (${cur.selectedModel})...")
+                appendLog("Sending Stage 2 request (${cur.outputMode.label} • ${if (hasRef) "With Ref" else "Prompt/Media Mode"} + ${cur.userClips.size} asset(s)) to Gemini (${cur.selectedModel})...")
 
                 var rawResp = geminiClient.runWithApiCycle(
                     provider = cur.apiProvider,
@@ -2082,7 +2145,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                tracker.setStatus("Compiling & validating rendered frames...", 0.78f)
+                tracker.setStatus("Compiling & validating ${if (isImageMode) "rendered image" else "rendered frames"}...", 0.78f)
                 var parsedRes = geminiClient.parseJsonAndCodeResult(rawResp, "renderPipelineCode")
                 var planJson = geminiClient.decodeJson(parsedRes.rawJson, Stage2PlanResult())
 
@@ -2090,7 +2153,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     tracker.resetStreamPhase()
                     val fbW = if (planJson.aspectWidth > 0) planJson.aspectWidth else cur.userClips.firstOrNull()?.width ?: 9
                     val fbH = if (planJson.aspectHeight > 0) planJson.aspectHeight else cur.userClips.firstOrNull()?.height ?: 16
-                    val fbDur = if (planJson.totalDurationSec > 0) planJson.totalDurationSec else cur.userClips.firstOrNull()?.durationSec?.toDouble() ?: 10.0
+                    val fbDur = if (isImageMode) {
+                        1.0
+                    } else {
+                        if (planJson.totalDurationSec > 0) planJson.totalDurationSec else cur.userClips.firstOrNull()?.durationSec?.toDouble() ?: 10.0
+                    }
                     rawResp = geminiClient.runWithApiCycle(
                         provider = cur.apiProvider,
                         getKeys = { _uiState.value.apiKeys to _uiState.value.cycleIdx },
@@ -2137,16 +2204,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val ah = if (planJson.aspectHeight > 0) planJson.aspectHeight else fallbackH
                 var (canvasW, canvasH) = computeCanvasSize(aw, ah, cur.maxCanvasEdge)
 
-                var durationSec = max(
-                    1f,
-                    when {
-                        planJson.totalDurationSec > 0.2 -> planJson.totalDurationSec.toFloat()
-                        hasRef && (cur.refAnalysis?.meta?.durationSec ?: 0.0) > 0.2 -> cur.refAnalysis!!.meta.durationSec.toFloat()
-                        cur.refDurationSec > 0.2f -> cur.refDurationSec
-                        cur.customAudioDurationSec > 0.2f -> cur.customAudioDurationSec
-                        else -> 10f
-                    }
-                )
+                var durationSec = if (isImageMode) {
+                    1f
+                } else {
+                    max(
+                        1f,
+                        when {
+                            planJson.totalDurationSec > 0.2 -> planJson.totalDurationSec.toFloat()
+                            hasRef && (cur.refAnalysis?.meta?.durationSec ?: 0.0) > 0.2 -> cur.refAnalysis!!.meta.durationSec.toFloat()
+                            cur.refDurationSec > 0.2f -> cur.refDurationSec
+                            cur.customAudioDurationSec > 0.2f -> cur.customAudioDurationSec
+                            else -> 10f
+                        }
+                    )
+                }
 
                 val blueprintUpdate = if (!hasRef) prettyJson.encodeToString(planJson) else cur.blueprintJsonText
                 _uiState.update {
@@ -2154,6 +2225,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         canvasWidth = canvasW,
                         canvasHeight = canvasH,
                         totalDurationSec = durationSec,
+                        targetImageFormat = imgFormat,
                         editPlan = planJson.editPlan,
                         blueprintJsonText = blueprintUpdate,
                         pipelineCodeText = parsedRes.code.ifBlank { it.pipelineCodeText }
@@ -2170,6 +2242,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     canvasW = canvasW,
                     canvasH = canvasH,
                     durationSec = durationSec,
+                    singleFrameOnly = isImageMode,
                     onStatus = { s, p -> tracker.setStatus(s, p) },
                     onRequestFix = { attempt, failingCode, errMsg ->
                         services.visualQaManager.requestTechnicalFix(
@@ -2186,6 +2259,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             errorMsg = errMsg,
                             clipCount = cur.userClips.size,
                             attempt = attempt,
+                            isImageMode = isImageMode,
                             onStatus = { s, p -> tracker.setStatus(s, p) },
                             onLog = { appendLog(it) },
                             onToken = { txt, isThought -> tracker.appendToken(txt, isThought) },
@@ -2235,18 +2309,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             initialPipelineCode = activeCode,
                             clips = cur.userClips,
                             editPlan = planJson.editPlan,
+                            outputMode = cur.outputMode,
+                            imageFormat = imgFormat,
                             onCanvasSizeUpdate = { newAw, newAh, newDur ->
                                 val (nw, nh) = if (newAw > 0 && newAh > 0) computeCanvasSize(newAw, newAh, _uiState.value.maxCanvasEdge) else (canvasW to canvasH)
                                 canvasW = nw
                                 canvasH = nh
-                                durationSec = newDur
-                                _uiState.update { it.copy(canvasWidth = nw, canvasHeight = nh, totalDurationSec = newDur) }
+                                durationSec = if (isImageMode) 1f else newDur
+                                _uiState.update { it.copy(canvasWidth = nw, canvasHeight = nh, totalDurationSec = durationSec) }
                                 nw to nh
                             },
                             onPipelineUpdated = { nc, nd ->
                                 activeCode = nc
-                                durationSec = nd
-                                _uiState.update { it.copy(pipelineCodeText = nc, totalDurationSec = nd) }
+                                durationSec = if (isImageMode) 1f else nd
+                                _uiState.update { it.copy(pipelineCodeText = nc, totalDurationSec = durationSec) }
                                 syncCrashCheckpoint("Stage 2: Auto Visual QA (updated)", inProgress = true, forceFlush = true)
                             },
                             onStatus = { s, p -> tracker.setStatus(s, p) },
@@ -2257,7 +2333,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             onUsage = { stage, u, partial -> recordTokenUsage(stage, u, partial) }
                         )
                         activeCode = qaOutcome.finalCode
-                        durationSec = qaOutcome.finalDurationSec
+                        durationSec = if (isImageMode) 1f else qaOutcome.finalDurationSec
                     } catch (e: CancellationException) {
                         throw e
                     } catch (qaErr: Throwable) {
@@ -2270,13 +2346,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
                 invalidateRenderedVideoCaches()
                 bakedPinIds = emptyList()
-                val previewStart = min(durationSec * 0.5f, 2.0f)
+                val previewStart = if (isImageMode) 0f else min(durationSec * 0.5f, 2.0f)
                 _uiState.update {
                     it.copy(
                         isRenderReady = true,
                         pipelineCodeText = activeCode,
                         totalDurationSec = durationSec,
                         currentTimeSec = previewStart,
+                        targetImageFormat = imgFormat,
                         step2Done = true,
                         isMaskEditActive = false,
                         maskCorrectionPins = emptyList(),
@@ -2288,6 +2365,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
                 if (qaSkippedWarning.isNotEmpty()) {
                     tracker.finish("Edit ready! (Visual QA skipped due to API/network limit — preview & export enabled.)", true)
+                } else if (isImageMode) {
+                    tracker.finish("Image edit ready & verified! Tap Next → to preview & export ${imgFormat.label}.", true)
+                    showToast("AI image edit generated!")
                 } else {
                     tracker.finish("Edit ready & visually verified! Tap Next → to preview & export.", true)
                     showToast("AI edit generated & visually verified!")
@@ -2311,6 +2391,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun invalidateRenderedVideoCaches() {
         previewProxyRenderer.clearProxyFiles()
+        services.imageExporter.clearCachedImages()
         _uiState.update {
             it.copy(
                 previewProxyFile = null,
@@ -2319,6 +2400,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 previewProxyStatusText = "",
                 exportedVideoFile = null,
                 exportedVideoUri = null,
+                exportedImageFile = null,
+                exportedImageUri = null,
                 cachedRenderedMp4File = null,
                 exportFrameText = "",
                 exportEtaText = "",
@@ -2652,7 +2735,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         maskCorrectionPins = updatedPins,
                         isProcessingMaskPin = false,
-                        hasUnbakedMaskEdits = updatedPins.map { p -> p.id } != bakedPinIds
+                        hasUnbakedMaskEdits = updatedPins.map { p -> p.id } != bakedPinIds,
+                        exportedImageFile = null,
+                        exportedImageUri = null
                     )
                 }
 
@@ -2680,7 +2765,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 maskCorrectionPins = updatedPins,
-                hasUnbakedMaskEdits = updatedPins.map { p -> p.id } != bakedPinIds
+                hasUnbakedMaskEdits = updatedPins.map { p -> p.id } != bakedPinIds,
+                exportedImageFile = null,
+                exportedImageUri = null
             )
         }
         viewModelScope.launch {
@@ -2697,7 +2784,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 maskCorrectionPins = emptyList(),
-                hasUnbakedMaskEdits = bakedPinIds.isNotEmpty()
+                hasUnbakedMaskEdits = bakedPinIds.isNotEmpty(),
+                exportedImageFile = null,
+                exportedImageUri = null
             )
         }
         viewModelScope.launch {
@@ -2728,16 +2817,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             syncCrashCheckpoint("Stage 3: Manual AI Auto-Fix", inProgress = true, forceFlush = true)
             try {
                 val cur = _uiState.value
+                val isImageMode = cur.outputMode == OutputMode.IMAGE
                 val hasRef = cur.refAnalysis != null
                 val rawFeedback = cur.qaFeedbackInput.trim()
                 val feedback = rawFeedback.ifBlank {
-                    if (hasRef) {
-                        "Compare reference video/storyboard and uploaded user assets against output video/storyboard, and fix any layout, tile alignment, photo resizing inside tiles, grid cols/rows, timing, cutout, or text differences."
-                    } else {
-                        "Compare the user prompt and uploaded user assets against the generated output video/storyboard, and improve visual quality, tile/asset sizing & alignment, animation smoothness, and prompt accuracy."
+                    when {
+                        isImageMode ->
+                            "Compare the user prompt and uploaded image(s) against the generated output image, and improve cutout precision, background compositing, lighting, framing, and prompt accuracy."
+                        hasRef ->
+                            "Compare reference video/storyboard and uploaded user assets against output video/storyboard, and fix any layout, tile alignment, photo resizing inside tiles, grid cols/rows, timing, cutout, or text differences."
+                        else ->
+                            "Compare the user prompt and uploaded user assets against the generated output video/storyboard, and improve visual quality, tile/asset sizing & alignment, animation smoothness, and prompt accuracy."
                     }
                 }
-                appendLog("Manual AI Auto-Fix requested (${if (hasRef) "With Reference" else "Prompt/Media Mode"}) → \"$feedback\"")
+                appendLog("Manual AI Auto-Fix requested (${cur.outputMode.label} • ${if (hasRef) "With Reference" else "Prompt/Media Mode"}) → \"$feedback\"")
 
                 val outcome = services.visualQaManager.runVisualQaSelfFix(
                     provider = cur.apiProvider,
@@ -2770,13 +2863,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     initialPipelineCode = cur.pipelineCodeText,
                     clips = cur.userClips,
                     editPlan = cur.editPlan,
+                    outputMode = cur.outputMode,
+                    imageFormat = cur.targetImageFormat,
                     onCanvasSizeUpdate = { newAw, newAh, newDur ->
                         val (nw, nh) = if (newAw > 0 && newAh > 0) computeCanvasSize(newAw, newAh, _uiState.value.maxCanvasEdge) else (_uiState.value.canvasWidth to _uiState.value.canvasHeight)
-                        _uiState.update { it.copy(canvasWidth = nw, canvasHeight = nh, totalDurationSec = newDur) }
+                        val safeDur = if (isImageMode) 1f else newDur
+                        _uiState.update { it.copy(canvasWidth = nw, canvasHeight = nh, totalDurationSec = safeDur) }
                         nw to nh
                     },
                     onPipelineUpdated = { nc, nd ->
-                        _uiState.update { it.copy(pipelineCodeText = nc, totalDurationSec = nd) }
+                        val safeDur = if (isImageMode) 1f else nd
+                        _uiState.update { it.copy(pipelineCodeText = nc, totalDurationSec = safeDur) }
                         syncCrashCheckpoint("Stage 3: Manual AI Auto-Fix (updated)", inProgress = true, forceFlush = true)
                     },
                     onStatus = { s, p -> tracker.setStatus(s, p) },
@@ -2799,7 +2896,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
-                val safeT = min(max(0.05f, outcome.finalDurationSec - 0.05f), max(0.5f, cur.currentTimeSec))
+                val safeT = if (isImageMode) 0f else min(max(0.05f, outcome.finalDurationSec - 0.05f), max(0.5f, cur.currentTimeSec))
                 drawFrameAtTime(safeT)
 
                 if (outcome.changed) {
@@ -2819,6 +2916,124 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 showToast("Auto-Fix failed: $msg")
             } finally {
                 syncCrashCheckpoint("Idle", inProgress = false, forceFlush = true)
+            }
+        }
+    }
+
+    fun exportImage() {
+        val st = _uiState.value
+        if (!st.isRenderReady || st.isExporting) return
+        stopPlayback()
+        cancelPreviewProxyBuild()
+        exportJob?.cancel()
+
+        val pinsSnapshot = st.maskCorrectionPins
+        val format = resolveTargetImageFormat(st.userClips)
+        exportJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isExporting = true,
+                    exportProgress = 0.15f,
+                    exportStatusText = "Rendering ${format.label} image...",
+                    exportFrameText = "",
+                    exportEtaText = "",
+                    targetImageFormat = format,
+                    exportedImageFile = null,
+                    exportedImageUri = null
+                )
+            }
+            syncCrashCheckpoint("Stage 3: Image Export (${format.label})", inProgress = true, forceFlush = true)
+            var renderCopy: Bitmap? = null
+            try {
+                appendLog("Starting ${format.label} image export (${st.canvasWidth}x${st.canvasHeight}, pins=${pinsSnapshot.size})...")
+                services.quickJsRunner.setActiveMaskPins(pinsSnapshot)
+                services.quickJsRunner.setCaptureRawMaskSnapshot(false)
+
+                val previewCopy: Bitmap
+                drawMutex.withLock {
+                    val raw = services.quickJsRunner.renderFrame(st.canvasWidth, st.canvasHeight, 0f, st.totalDurationSec)
+                    renderCopy = raw.copy(Bitmap.Config.ARGB_8888, false)
+                    previewCopy = raw.copy(Bitmap.Config.ARGB_8888, false)
+                }
+
+                _uiState.update {
+                    it.copy(
+                        exportProgress = 0.65f,
+                        exportStatusText = "Encoding ${format.label} (${st.canvasWidth}x${st.canvasHeight})..."
+                    )
+                }
+
+                val bmpToSave = renderCopy ?: throw IllegalStateException("Rendered image bitmap unavailable.")
+                val res = services.imageExporter.exportImage(
+                    bitmap = bmpToSave,
+                    format = format
+                )
+
+                bakedPinIds = pinsSnapshot.map { it.id }
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 1f,
+                        exportStatusText = "${format.label} exported!",
+                        exportedImageFile = res.file,
+                        exportedImageUri = res.shareUri,
+                        targetImageFormat = format,
+                        previewFrame = previewCopy,
+                        hasUnbakedMaskEdits = false,
+                        currentTimeSec = 0f,
+                        step3Done = true
+                    )
+                }
+                appendLog("Image export finished (${format.label}): ${res.width}x${res.height}, ${"%.1f".format(res.sizeBytes / 1024.0)} KB")
+                showToast("${format.label} image exported! Ready to download or share.")
+            } catch (ce: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStatusText = "Image export cancelled by user."
+                    )
+                }
+                appendLog("Image export cancelled by user.")
+            } catch (err: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportStatusText = "Image export error: ${err.message}"
+                    )
+                }
+                appendLog("Image export error: ${err.message}")
+                showToast("Image export failed: ${err.message}")
+            } finally {
+                renderCopy?.let { if (!it.isRecycled) it.recycle() }
+                services.quickJsRunner.setCaptureRawMaskSnapshot(true)
+                syncCrashCheckpoint("Idle", inProgress = false, forceFlush = true)
+            }
+        }
+    }
+
+    fun saveExportedImageToGallery() {
+        val st = _uiState.value
+        val file = st.exportedImageFile
+        val format = st.targetImageFormat
+        if (file == null || !file.exists()) {
+            showToast("Export the ${format.label} image first before saving to Gallery.")
+            return
+        }
+        if (st.isFastDownloadSaving) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isFastDownloadSaving = true) }
+            try {
+                val displayName = "editoraPRO_${System.currentTimeMillis()}.${format.extension}"
+                val savedUri = services.imageExporter.saveToPicturesGallery(file, format, displayName)
+                if (savedUri != null) {
+                    showToast("Saved ${format.label} to Pictures/editoraPRO!")
+                    appendLog("Exported image saved to MediaStore: $savedUri")
+                } else {
+                    showToast("Could not save image to gallery.")
+                }
+            } finally {
+                _uiState.update { it.copy(isFastDownloadSaving = false) }
             }
         }
     }
@@ -3014,6 +3229,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         return (listOfNotNull(
             "=== AI VIDEO DIRECTOR DIAGNOSTIC REPORT ===",
             "Generated: ${SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).format(Date())}",
+            "Output Mode: ${st.outputMode.label}${if (st.outputMode == OutputMode.IMAGE) " (${st.targetImageFormat.label})" else ""}",
             "API Provider: ${if (st.apiProvider == ProviderMode.AI_STUDIO) "AI Studio (v1beta)" else "Vertex AI (Gemini Platform)"}",
             "Selected Model: ${st.selectedModel.ifBlank { "None" }}",
             if (st.apiProvider == ProviderMode.AI_STUDIO) "Thinking Level: ${st.thinkingLevel.wireValue}" else null,
