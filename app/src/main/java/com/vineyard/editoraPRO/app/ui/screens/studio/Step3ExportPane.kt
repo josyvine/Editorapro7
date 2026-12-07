@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vineyard.editoraPRO.app.data.model.AppState
 import com.vineyard.editoraPRO.app.data.model.MaskPinMode
+import com.vineyard.editoraPRO.app.data.model.OutputMode
 import com.vineyard.editoraPRO.app.data.model.ProcessStatus
 import com.vineyard.editoraPRO.app.ui.components.CardStepHeader
 import com.vineyard.editoraPRO.app.ui.components.EditoraButton
@@ -77,11 +78,14 @@ fun Step3ExportPane(
     onSetMaskPinMode: (MaskPinMode) -> Unit = {},
     onAddMaskPin: (Float, Float) -> Unit = { _, _ -> },
     onUndoMaskPin: () -> Unit = {},
-    onClearMaskPins: () -> Unit = {}
+    onClearMaskPins: () -> Unit = {},
+    onExportImage: () -> Unit = {},
+    onSaveImageToGallery: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isQaRunning = state.stage3Monitor.status == ProcessStatus.RUNNING
     val isHeavyJobBusy = state.isExporting || state.isBuildingPreviewProxy
+    val isImageMode = state.outputMode == OutputMode.IMAGE
 
     val ratio = (state.canvasWidth.toFloat() / state.canvasHeight.coerceAtLeast(1).toFloat())
         .coerceIn(0.45f, 2.2f)
@@ -91,7 +95,7 @@ fun Step3ExportPane(
         else -> 240.dp
     }
 
-    val playableFile = if (state.useVideoProxyPlayer && !state.isMaskEditActive) {
+    val playableFile = if (!isImageMode && state.useVideoProxyPlayer && !state.isMaskEditActive) {
         (state.exportedVideoFile ?: state.cachedRenderedMp4File ?: state.previewProxyFile)
             ?.takeIf { it.exists() && it.length() > 1024L }
     } else {
@@ -105,10 +109,11 @@ fun Step3ExportPane(
         EditoraCard {
             CardStepHeader(
                 stepNumber = "3",
-                title = "AI Render Output",
+                title = if (isImageMode) "AI Image Output" else "AI Render Output",
                 pillText = when {
                     state.isMaskEditActive -> "Mask Touch-Up Mode"
                     !state.isRenderReady -> "Waiting"
+                    isImageMode -> "${state.canvasWidth}x${state.canvasHeight} • ${state.targetImageFormat.label}"
                     playableFile != null -> "${state.canvasWidth}x${state.canvasHeight} • Smooth MP4"
                     else -> "${state.canvasWidth}x${state.canvasHeight} Ready"
                 },
@@ -192,18 +197,18 @@ fun Step3ExportPane(
                         }
                         Text(
                             text = when {
-                                state.isProcessingMaskPin -> "Sampling raw video frame & applying mask fix..."
+                                state.isProcessingMaskPin -> "Sampling raw frame & applying mask fix..."
                                 state.maskPinMode == MaskPinMode.INCLUDE ->
-                                    "Pinch to zoom, scrub slider to any spot, tap once on missed finger/toe. Tap Done when finished marking."
+                                    "Pinch to zoom, tap once on missed finger/toe/edge. Tap Done when finished marking."
                                 else ->
-                                    "Pinch to zoom, scrub slider to any spot, tap once on stray background sliver. Tap Done when finished marking."
+                                    "Pinch to zoom, tap once on stray background sliver. Tap Done when finished marking."
                             },
                             color = EditoraAccentCyan,
                             fontSize = 11.sp,
                             modifier = Modifier.padding(horizontal = 4.dp)
                         )
                     }
-                } else if (playableFile != null) {
+                } else if (!isImageMode && playableFile != null) {
                     ExoVideoPreview(
                         uri = Uri.fromFile(playableFile),
                         testTag = "render_preview_stage",
@@ -231,7 +236,7 @@ fun Step3ExportPane(
                         if (bmp != null) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
-                                contentDescription = "AI Rendered Output Frame",
+                                contentDescription = if (isImageMode) "AI Rendered Output Image" else "AI Rendered Output Frame",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -248,7 +253,7 @@ fun Step3ExportPane(
                                     modifier = Modifier.size(30.dp)
                                 )
                                 Text(
-                                    text = "Generate an edit in Step 2 to preview",
+                                    text = if (isImageMode) "Generate an edit in Step 2 to preview image" else "Generate an edit in Step 2 to preview",
                                     color = EditoraTextMuted,
                                     fontSize = 11.sp
                                 )
@@ -257,13 +262,15 @@ fun Step3ExportPane(
                     }
                 }
 
-                // Scrubber stays enabled inside Fix Mask mode so users can mark all timestamps in one session
-                VideoScrubber(
-                    currentTimeSec = state.currentTimeSec,
-                    totalDurationSec = state.totalDurationSec,
-                    enabled = state.isRenderReady && (playableFile != null || !isHeavyJobBusy),
-                    onSeek = onSeek
-                )
+                // Scrubber is shown in Video Mode; hidden in Image Mode
+                if (!isImageMode) {
+                    VideoScrubber(
+                        currentTimeSec = state.currentTimeSec,
+                        totalDurationSec = state.totalDurationSec,
+                        enabled = state.isRenderReady && (playableFile != null || !isHeavyJobBusy),
+                        onSeek = onSeek
+                    )
+                }
             }
 
             // Fix Mask Touch-Up Button + Unbaked Edits Reminder Banner
@@ -292,7 +299,11 @@ fun Step3ExportPane(
                             border = BorderStroke(1.dp, EditoraAccentCyan.copy(alpha = 0.35f))
                         ) {
                             Text(
-                                text = "Mask circles updated (${state.maskCorrectionPins.size} active). Mark any other spots first, then tap Build/Rebuild Smooth Preview or Export Video once at the end to bake into MP4.",
+                                text = if (isImageMode) {
+                                    "Mask circles updated (${state.maskCorrectionPins.size} active). Tap Export ${state.targetImageFormat.label} to bake into the final image."
+                                } else {
+                                    "Mask circles updated (${state.maskCorrectionPins.size} active). Mark any other spots first, then tap Build/Rebuild Smooth Preview or Export Video once at the end to bake into MP4."
+                                },
                                 color = EditoraAccentCyan,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
@@ -306,34 +317,55 @@ fun Step3ExportPane(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                EditoraButton(
-                    text = if (state.isPlaying) "Pause Preview" else "Play Preview",
-                    onClick = onTogglePlayPause,
-                    tone = EditoraButtonTone.SECONDARY,
-                    enabled = state.isRenderReady && !state.isMaskEditActive && (playableFile != null || !isHeavyJobBusy),
-                    testTag = "play_pause_button",
-                    modifier = Modifier.weight(1f)
-                )
-                EditoraButton(
-                    text = if (state.isExporting) "Exporting..." else "Export Video",
-                    onClick = onExportVideo,
-                    tone = EditoraButtonTone.SUCCESS,
-                    enabled = state.isRenderReady && !state.isMaskEditActive && !isHeavyJobBusy,
-                    testTag = "export_video_button",
-                    modifier = Modifier.weight(1f)
-                )
-                if (state.isExporting) {
+                if (isImageMode) {
+                    // Image Mode Action Button
                     EditoraButton(
-                        text = "Stop",
-                        onClick = onCancelExport,
-                        tone = EditoraButtonTone.DANGER,
-                        testTag = "cancel_export_button"
+                        text = if (state.isExporting) "Exporting..." else "Export ${state.targetImageFormat.label}",
+                        onClick = onExportImage,
+                        tone = EditoraButtonTone.SUCCESS,
+                        enabled = state.isRenderReady && !state.isMaskEditActive && !isHeavyJobBusy,
+                        testTag = "export_image_button",
+                        modifier = Modifier.weight(1f)
                     )
+                    if (state.isExporting) {
+                        EditoraButton(
+                            text = "Stop",
+                            onClick = onCancelExport,
+                            tone = EditoraButtonTone.DANGER,
+                            testTag = "cancel_export_button"
+                        )
+                    }
+                } else {
+                    // Video Mode Action Buttons
+                    EditoraButton(
+                        text = if (state.isPlaying) "Pause Preview" else "Play Preview",
+                        onClick = onTogglePlayPause,
+                        tone = EditoraButtonTone.SECONDARY,
+                        enabled = state.isRenderReady && !state.isMaskEditActive && (playableFile != null || !isHeavyJobBusy),
+                        testTag = "play_pause_button",
+                        modifier = Modifier.weight(1f)
+                    )
+                    EditoraButton(
+                        text = if (state.isExporting) "Exporting..." else "Export Video",
+                        onClick = onExportVideo,
+                        tone = EditoraButtonTone.SUCCESS,
+                        enabled = state.isRenderReady && !state.isMaskEditActive && !isHeavyJobBusy,
+                        testTag = "export_video_button",
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (state.isExporting) {
+                        EditoraButton(
+                            text = "Stop",
+                            onClick = onCancelExport,
+                            tone = EditoraButtonTone.DANGER,
+                            testTag = "cancel_export_button"
+                        )
+                    }
                 }
             }
 
-            // Smooth Playable Preview Proxy Builder / Player Switcher
-            AnimatedVisibility(visible = state.isRenderReady && !state.isMaskEditActive) {
+            // Smooth Playable Preview Proxy Builder / Player Switcher (Video Mode Only)
+            AnimatedVisibility(visible = !isImageMode && state.isRenderReady && !state.isMaskEditActive) {
                 val hasAnyCachedMp4 = (state.exportedVideoFile ?: state.cachedRenderedMp4File ?: state.previewProxyFile)
                     ?.let { it.exists() && it.length() > 1024L } == true
                 Column(
@@ -413,7 +445,7 @@ fun Step3ExportPane(
                 }
             }
 
-            // On-Demand Visual QA / Auto-Fix Box
+            // On-Demand Visual QA / Auto-Fix Box (Works for both Video and Image!)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -434,7 +466,11 @@ fun Step3ExportPane(
                         EditoraTextField(
                             value = state.qaFeedbackInput,
                             onValueChange = onQaFeedbackChanged,
-                            placeholder = "Describe what to fix or add (e.g. 'Resize image per tile grid size, add a piano')",
+                            placeholder = if (isImageMode) {
+                                "Describe what to fix or refine in this image (e.g. 'Clean up hair cutout, transparent background')"
+                            } else {
+                                "Describe what to fix or add (e.g. 'Resize image per tile grid size, add a piano')"
+                            },
                             testTag = "qa_feedback_input",
                             modifier = Modifier.weight(1f)
                         )
@@ -474,7 +510,7 @@ fun Step3ExportPane(
                         fontSize = 12.sp,
                         modifier = Modifier.testTag("export_status_text")
                     )
-                    if (state.exportFrameText.isNotBlank() || state.exportEtaText.isNotBlank()) {
+                    if (!isImageMode && (state.exportFrameText.isNotBlank() || state.exportEtaText.isNotBlank())) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -500,10 +536,80 @@ fun Step3ExportPane(
                 }
             }
 
+            // Exported Image Output Card (Shown in Image Mode when image is exported)
+            val outImageUri = state.exportedImageUri ?: state.exportedImageFile?.let { Uri.fromFile(it) }
+            AnimatedVisibility(visible = isImageMode && outImageUri != null) {
+                if (outImageUri != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("image_download_wrap"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 160.dp, max = 280.dp)
+                                .aspectRatio(ratio)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.Black)
+                                .border(1.dp, EditoraBorder, RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val imgBmp = state.previewFrame
+                            if (imgBmp != null) {
+                                Image(
+                                    bitmap = imgBmp.asImageBitmap(),
+                                    contentDescription = "Exported Image Preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            EditoraButton(
+                                text = if (state.isFastDownloadSaving) "Saving..." else "Download / Save ${state.targetImageFormat.label}",
+                                onClick = onSaveImageToGallery,
+                                tone = EditoraButtonTone.SUCCESS,
+                                enabled = !state.isFastDownloadSaving,
+                                testTag = "save_image_gallery_button",
+                                modifier = Modifier.weight(1f)
+                            )
+                            EditoraButton(
+                                text = "Share ${state.targetImageFormat.label}",
+                                onClick = {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = state.targetImageFormat.mimeType
+                                        putExtra(Intent.EXTRA_STREAM, outImageUri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, "Share Rendered Image")
+                                    )
+                                },
+                                tone = EditoraButtonTone.SECONDARY,
+                                testTag = "share_image_button",
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Exported Video Output Card (Shown in Video Mode when MP4 is exported)
             val cachedExportFile = state.exportedVideoFile ?: state.cachedRenderedMp4File
-            val outUri = state.exportedVideoUri ?: cachedExportFile?.let { Uri.fromFile(it) }
-            AnimatedVisibility(visible = outUri != null) {
-                if (outUri != null) {
+            val outVideoUri = state.exportedVideoUri ?: cachedExportFile?.let { Uri.fromFile(it) }
+            AnimatedVisibility(visible = !isImageMode && outVideoUri != null) {
+                if (outVideoUri != null) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -511,7 +617,7 @@ fun Step3ExportPane(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ExoVideoPreview(
-                            uri = outUri,
+                            uri = outVideoUri,
                             testTag = "exported_video_preview",
                             height = 195.dp
                         )
@@ -532,7 +638,7 @@ fun Step3ExportPane(
                                 onClick = {
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "video/mp4"
-                                        putExtra(Intent.EXTRA_STREAM, outUri)
+                                        putExtra(Intent.EXTRA_STREAM, outVideoUri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     context.startActivity(
