@@ -185,7 +185,10 @@ fun AppNavigation(
                                 },
                                 onGetTrackingExportText = {
                                     viewModel.buildTrackingExportText(includeRef = true, includeUserClips = true)
-                                }
+                                },
+                                onSelectOutputMode = viewModel::setOutputMode,
+                                onExportImage = viewModel::exportImage,
+                                onSaveImageToGallery = viewModel::saveExportedImageToGallery
                             )
                             MainTab.AI_LOGIC -> AiLogicScreen(
                                 state = state,
