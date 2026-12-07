@@ -813,6 +813,7 @@ class QuickJsRunner(
         durationSec: Float,
         extraTimes: List<Float> = emptyList(),
         initialError: Throwable? = null,
+        singleFrameOnly: Boolean = false,
         onStatus: (String, Float?) -> Unit,
         onRequestFix: suspend (attempt: Int, failingCode: String, errorMsg: String) -> String
     ): TechnicalValidationResult {
@@ -831,14 +832,18 @@ class QuickJsRunner(
                 if (currentCode.isBlank()) throw IllegalStateException("Missing renderPipelineCode.")
                 compileAndInitPipeline(currentCode, toolsCode, clips, editPlan)
 
-                val probeTimes = buildValidationProbeTimes(durationSec, editPlan, extraTimes)
+                val probeTimes = if (singleFrameOnly) {
+                    listOf(0f)
+                } else {
+                    buildValidationProbeTimes(durationSec, editPlan, extraTimes)
+                }
                 var visibleFrames = 0
                 var flatDetail = ""
 
                 for (tt in probeTimes) {
                     coroutineContext.ensureActive()
                     val bmp = renderFrame(canvasW, canvasH, tt, durationSec)
-                    val stats: FramePixelStats = FrameExtractor.measureFrameStats(bmp)
+                    val stats: FramePixelStats = FrameExtractor.measureFrameStats(bmp, alphaAware = singleFrameOnly)
                     val hasPixels = stats.nonBlackPct >= 1 && stats.flatPct < 96
                     if (hasPixels) visibleFrames++
                     else if (stats.flatPct >= 96) {
@@ -847,7 +852,8 @@ class QuickJsRunner(
                     onLog("Validation render t=${"%.2f".format(tt)}s (visibleContent=$hasPixels, nonBlack=${stats.nonBlackPct}%, flat=${stats.flatPct}%)")
                 }
 
-                if (visibleFrames < max(2, ceil(probeTimes.size * 0.5).toInt())) {
+                val minVisibleFrames = if (singleFrameOnly) 1 else max(2, ceil(probeTimes.size * 0.5).toInt())
+                if (visibleFrames < minVisibleFrames) {
                     throw IllegalStateException(
                         if (flatDetail.isNotEmpty()) {
                             "Validation check: rendered output was a $flatDetail across test timestamps — likely a full-canvas fillRect or composite operation ('source-in'/'destination-in') applied directly on main ctx instead of runtime.getCanvas(...)."
