@@ -8,12 +8,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,8 +25,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -32,10 +37,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -45,11 +56,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vineyard.editoraPRO.app.data.model.AppState
 import com.vineyard.editoraPRO.app.data.model.ClipAsset
+import com.vineyard.editoraPRO.app.data.model.OutputMode
 import com.vineyard.editoraPRO.app.data.model.ProcessStatus
 import com.vineyard.editoraPRO.app.ui.components.CardStepHeader
 import com.vineyard.editoraPRO.app.ui.components.DashedUploadBox
@@ -62,6 +75,7 @@ import com.vineyard.editoraPRO.app.ui.components.PillTone
 import com.vineyard.editoraPRO.app.ui.components.StatusPill
 import com.vineyard.editoraPRO.app.ui.theme.EditoraAccent
 import com.vineyard.editoraPRO.app.ui.theme.EditoraAccentCyan
+import com.vineyard.editoraPRO.app.ui.theme.EditoraAccentIndigo
 import com.vineyard.editoraPRO.app.ui.theme.EditoraBorder
 import com.vineyard.editoraPRO.app.ui.theme.EditoraSuccessGreen
 import com.vineyard.editoraPRO.app.ui.theme.EditoraSurface
@@ -96,6 +110,7 @@ fun Step2MediaPromptPane(
     onCancelTracking: () -> Unit = {},
     onToggleIncludeTracking: (Boolean) -> Unit = {},
     onGetTrackingExportText: () -> String = { "" },
+    onSelectOutputMode: (OutputMode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -505,13 +520,131 @@ fun Step2MediaPromptPane(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    EditoraButton(
-                        text = "AI Plan & Generate Live Edit",
-                        onClick = onBuildEdit,
-                        enabled = canBuild,
-                        testTag = "build_edit_button",
-                        modifier = Modifier.weight(1f)
-                    )
+                    // Split Gradient Button: Main Action + Extreme Right Dropdown
+                    val splitShape = RoundedCornerShape(12.dp)
+                    val gradientBrush = Brush.linearGradient(listOf(EditoraAccent, EditoraAccentIndigo))
+                    var modeDropdownExpanded by remember { mutableStateOf(false) }
+
+                    Surface(
+                        shape = splitShape,
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(splitShape)
+                            .background(brush = gradientBrush, alpha = if (canBuild) 1f else 0.42f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Left Area: Main trigger action
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .testTag("build_edit_button")
+                                    .clickable(
+                                        enabled = canBuild,
+                                        role = Role.Button,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = ripple(bounded = true, color = Color.White)
+                                    ) { onBuildEdit() }
+                                    .padding(start = 14.dp, end = 6.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = "AI Plan & Generate Live Edit",
+                                    color = if (canBuild) Color.White else Color.White.copy(alpha = 0.5f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            // Subtle vertical separator
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(24.dp)
+                                    .background(Color.White.copy(alpha = 0.28f))
+                            )
+
+                            // Extreme Right Area: Mode Dropdown Selector
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .testTag("output_mode_selector_button")
+                                    .clickable(
+                                        enabled = !isRunning,
+                                        role = Role.DropdownList,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = ripple(bounded = true, color = Color.White)
+                                    ) { modeDropdownExpanded = true }
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = state.outputMode.label,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.ArrowDropDown,
+                                        contentDescription = "Select Video or Image mode",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = modeDropdownExpanded,
+                                    onDismissRequest = { modeDropdownExpanded = false },
+                                    modifier = Modifier.background(EditoraSurface)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Video",
+                                                color = if (state.outputMode == OutputMode.VIDEO) EditoraAccentCyan else EditoraTextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (state.outputMode == OutputMode.VIDEO) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            modeDropdownExpanded = false
+                                            onSelectOutputMode(OutputMode.VIDEO)
+                                        },
+                                        modifier = Modifier.testTag("mode_option_video")
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Image",
+                                                color = if (state.outputMode == OutputMode.IMAGE) EditoraAccentCyan else EditoraTextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (state.outputMode == OutputMode.IMAGE) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            modeDropdownExpanded = false
+                                            onSelectOutputMode(OutputMode.IMAGE)
+                                        },
+                                        modifier = Modifier.testTag("mode_option_image")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (isRunning) {
                         EditoraButton(
                             text = "Cancel",
@@ -567,7 +700,7 @@ fun Step2MediaPromptPane(
 
 private fun buildTrackingBadgeText(state: AppState): String {
     if (!state.includeTrackingInPrompts) return "Tracking: Off"
-    val refTracked = state.refTrackingReport != null
+    val refTrack = state.refTrackingReport != null
     val clipTrackedCount = state.userClips.count { state.userClipTrackingReports.containsKey(it.id) }
     return when {
         refTracked && clipTrackedCount > 0 -> "Tracking: Ref + $clipTrackedCount clip(s)"
