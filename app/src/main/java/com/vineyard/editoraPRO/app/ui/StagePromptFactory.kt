@@ -2,6 +2,8 @@ package com.vineyard.editoraPRO.app.ui
 
 import com.vineyard.editoraPRO.app.data.model.ClipAsset
 import com.vineyard.editoraPRO.app.data.model.ClipTrackingReport
+import com.vineyard.editoraPRO.app.data.model.ImageExportFormat
+import com.vineyard.editoraPRO.app.data.model.OutputMode
 import com.vineyard.editoraPRO.app.data.model.ReferenceBlueprint
 import com.vineyard.editoraPRO.app.data.model.TrackingExportFormatter
 import com.vineyard.editoraPRO.app.data.remote.GeminiPrompts
@@ -13,6 +15,7 @@ import kotlin.math.roundToInt
 /**
  * Exact 1:1 Stage 1 and Stage 2 prompt builders preserving every prompt contract,
  * 5-model selection rule, and RUNTIME_DOC_STRING from the specification.
+ * Supports both Video Mode (MP4) and Image Mode (still image in original PNG/JPEG format).
  */
 object StagePromptFactory {
 
@@ -103,7 +106,9 @@ object StagePromptFactory {
         clips: List<ClipAsset>,
         customAudioBeats: List<Double>,
         refTracking: ClipTrackingReport? = null,
-        userClipTracking: List<ClipTrackingReport> = emptyList()
+        userClipTracking: List<ClipTrackingReport> = emptyList(),
+        outputMode: OutputMode = OutputMode.VIDEO,
+        imageFormat: ImageExportFormat = ImageExportFormat.PNG
     ): String {
         val meta = refAnalysis.meta
         val firstAsset = clips.firstOrNull()
@@ -113,6 +118,22 @@ object StagePromptFactory {
         val beatsList = beats.ifEmpty { meta.beatsSec }
         val clipSummaries = buildClipSummariesJson(clips)
         val trackingLines = buildTrackingPromptSection(refTracking, userClipTracking)
+
+        val imageModeHeader = if (outputMode == OutputMode.IMAGE) {
+            listOf(
+                "",
+                "TARGET OUTPUT MODE: STILL EDITED IMAGE (SINGLE FRAME, EXPORTED AS ${imageFormat.label}).",
+                "- You are creating a single static edited image rendered at t = 0 (totalDurationSec: 1.0, 1 segment).",
+                if (imageFormat == ImageExportFormat.PNG) {
+                    "- PNG TRANSPARENCY: The output will be exported as a transparent PNG. If the user prompt requests background removal, cutout, or isolating a subject without adding a replacement backdrop, DO NOT paint an opaque background fillRect (solid black/white) on ctx so the PNG retains its genuine transparent alpha channel."
+                } else {
+                    "- JPEG COMPOSITING: The output will be exported as JPEG. Paint a clean, complete background layer (solid, gradient, stylized scene, or original background per prompt) behind any cutouts so there are no unrendered black holes."
+                },
+                "- Focus 100% on high-quality single-image compositing, subject cutouts (via runtime.segmentSam), color grading, and framing. Skip all timeline transitions, audio sync, and temporal loops."
+            )
+        } else {
+            emptyList()
+        }
 
         return (listOfNotNull(
             "You are an expert AI Video Editor, WebGL2/OpenGL ES 3.0 Shader Engineer & Real-Time Canvas2D Director.",
@@ -131,8 +152,8 @@ object StagePromptFactory {
             "UPLOADED USER MEDIA ITEMS (${clips.size} items, clipIndex 0..${max(0, clips.size - 1)}):",
             clipSummaries,
             "REFERENCE ASPECT RATIO: $refAspectStr | PRIMARY USER MEDIA NATIVE SIZE: $userAspectStr",
-            if (customAudioBeats.isNotEmpty()) "CUSTOM ATTACHED AUDIO BEATS (sec): $customAudioBeats" else null
-        ) + trackingLines + listOf(
+            if (outputMode == OutputMode.VIDEO && customAudioBeats.isNotEmpty()) "CUSTOM ATTACHED AUDIO BEATS (sec): $customAudioBeats" else null
+        ) + imageModeHeader + trackingLines + listOf(
             "",
             GeminiPrompts.RUNTIME_DOC_STRING,
             "",
@@ -144,7 +165,7 @@ object StagePromptFactory {
             "3. REAL SHADERS FOR MOTION BLUR, SLIT SMEARS, BLOOM & GRADING: Use `runtime.runShader(key, width, height, fragmentGlsl, { u_tex: srcCanvas }, { ... })` for directional/vertical/zoom motion blur, slit reveal smears, highlights/bloom, and cinematic color grading! PREMULTIPLIED ALPHA GLSL: On transparent shader outputs (`gl_FragColor = vec4(rgb, a)`), RGB MUST NEVER exceed Alpha (`rgb <= vec3(a)`). Always ensure `vec3 outRgb = clamp(rgb, 0.0, 1.0) * a; gl_FragColor = vec4(outRgb, a);` so glow/erosion edges never glitch into teal-green!",
             "4. MULTI-STRAND LIGHT WISPS (6-10 ADDITIVE SPLINES): When creating glowing swirling white light-streak ribbons/wisps, draw 6-10 organic curving spline strands with `ctx.globalCompositeOperation = 'lighter'`, tapering widths/alphas, and soft white glow!",
             "5. BEAT-SYNCED CUTS & EXPONENTIAL EASE-OUT ZOOM SNAPS: Sync scene cuts and zoom pulses directly to `beatsSec` / `sceneCuts` using crisp exponential ease-out snaps (`1 + amp * Math.exp(-decay * dtSinceBeat)`)!",
-            "6. DYNAMIC ASPECT RATIO & DURATION: Output `aspectWidth`, `aspectHeight`, and `totalDurationSec` in JSON dynamically! If the prompt asks to keep the user video's original premises/aspect ratio/duration, set `aspectWidth` & `aspectHeight` to primary user clip's native dimensions (${firstAsset?.let { "${it.width}, ${it.height}" } ?: "9, 16"}) and `totalDurationSec` to its duration; otherwise match the reference aspect/duration.",
+            "6. DYNAMIC ASPECT RATIO & DURATION: Output `aspectWidth`, `aspectHeight`, and `totalDurationSec` in JSON dynamically! If the prompt asks to keep the user video's original premises/aspect ratio/duration, set `aspectWidth` & `aspectHeight` to primary user clip's native dimensions (${firstAsset?.let { "${it.width}, ${it.height}" } ?: "9, 16"}) and `totalDurationSec` to its duration; otherwise match the reference aspect/duration.${if (outputMode == OutputMode.IMAGE) " For Still Image Mode, set totalDurationSec: 1.0." else ""}",
             "7. 'clips' passed to init(clips) and renderFrame(ctx, width, height, t, duration, clips) contains clip metadata & media descriptors. Always fetch frames via `const frame = await runtime.getFrame(clip, localTime)` before drawing or segmenting.",
             "8. COMPOSITING ISOLATION & PUTIMAGEDATA RULE (CRITICAL): If applying `globalCompositeOperation = 'source-in'` or `'destination-in'` to tint a cutout solid white or colored, ALWAYS do it on an isolated offscreen canvas (`runtime.getCanvas('tintTemp', width, height)`) and draw that offscreen canvas onto `ctx` — NEVER call `source-in` + `fillRect` directly on main `ctx` after drawing a background! NEVER use `putImageData()` together with `globalCompositeOperation = 'destination-in'` (Canvas2D `putImageData` ignores compositing modes and overwrites pixels); instead use `await runtime.segmentSam(...)` or `await runtime.segmentMediaPipe(...)` directly, as both return a ready-to-draw transparent RGBA cutout canvas!",
             "9. CUTOUTS, BACKGROUND REMOVAL & CUSTOM SLOT ROUTING (CRITICAL):",
@@ -180,9 +201,12 @@ object StagePromptFactory {
         customAudioName: String,
         customAudioDurationSec: Float,
         customAudioBeats: List<Double>,
-        userClipTracking: List<ClipTrackingReport> = emptyList()
+        userClipTracking: List<ClipTrackingReport> = emptyList(),
+        outputMode: OutputMode = OutputMode.VIDEO,
+        imageFormat: ImageExportFormat = ImageExportFormat.PNG
     ): String {
         val defaultDur = when {
+            outputMode == OutputMode.IMAGE -> 1
             customAudioDurationSec > 0.2f -> customAudioDurationSec.roundToInt().coerceIn(5, 30)
             clips.any { !it.isImage } -> clips.first { !it.isImage }.durationSec.roundToInt().coerceIn(6, 20)
             else -> 10
@@ -191,26 +215,52 @@ object StagePromptFactory {
         val clipSummaries = buildClipSummariesJson(clips)
         val trackingLines = buildTrackingPromptSection(null, userClipTracking)
 
+        val imageModeHeader = if (outputMode == OutputMode.IMAGE) {
+            listOf(
+                "",
+                "TARGET OUTPUT MODE: STILL EDITED IMAGE (SINGLE FRAME, EXPORTED AS ${imageFormat.label}).",
+                "- You are creating a single static edited image rendered at t = 0 (totalDurationSec: 1.0, 1 segment).",
+                if (imageFormat == ImageExportFormat.PNG) {
+                    "- PNG TRANSPARENCY: The output will be exported as a transparent PNG. If the user prompt requests background removal, cutout, or isolating a subject without adding a replacement backdrop, DO NOT paint an opaque background fillRect (solid black/white) on ctx so the PNG retains its genuine transparent alpha channel."
+                } else {
+                    "- JPEG COMPOSITING: The output will be exported as JPEG. Paint a clean, complete background layer (solid, gradient, stylized scene, or original background per prompt) behind any cutouts so there are no unrendered black holes."
+                },
+                "- Focus 100% on high-quality single-image compositing, subject cutouts (via runtime.segmentSam), color grading, and framing. Skip all timeline transitions, audio sync, and temporal loops."
+            )
+        } else {
+            emptyList()
+        }
+
         return (listOfNotNull(
-            "You are an elite AI Video Director, WebGL2/OpenGL ES 3.0 Shader Engineer & Procedural Canvas2D Animator.",
-            "There is NO reference video — you are creating the entire video edit and/or procedural animation from scratch based strictly on the User's Prompt and any Uploaded Media Assets.",
+            if (outputMode == OutputMode.IMAGE) {
+                "You are an elite AI Image Director, WebGL2/OpenGL ES 3.0 Shader Artist & Procedural Canvas2D Compositor."
+            } else {
+                "You are an elite AI Video Director, WebGL2/OpenGL ES 3.0 Shader Engineer & Procedural Canvas2D Animator."
+            },
+            if (outputMode == OutputMode.IMAGE) {
+                "There is NO reference video — you are creating a high-quality still edited image from scratch based strictly on the User's Prompt and Uploaded Media Assets."
+            } else {
+                "There is NO reference video — you are creating the entire video edit and/or procedural animation from scratch based strictly on the User's Prompt and any Uploaded Media Assets."
+            },
             "",
-            "USER PROMPT: \"${extraNotes.ifBlank { "Create a dynamic, visually polished rhythm edit from the uploaded assets" }}\"",
+            "USER PROMPT: \"${extraNotes.ifBlank { if (outputMode == OutputMode.IMAGE) "Create a dynamic, visually polished image edit from the uploaded assets" else "Create a dynamic, visually polished rhythm edit from the uploaded assets" }}\"",
             "UPLOADED USER MEDIA ITEMS (${clips.size} items, clipIndex 0..${max(0, clips.size - 1)}):",
             clipSummaries,
-            if (customAudioDurationSec > 0.05f) {
-                "ATTACHED CUSTOM AUDIO: \"$customAudioName\" (${"%.2f".format(customAudioDurationSec)}s). Detected beat peaks (sec): $customAudioBeats"
-            } else {
-                "AUDIO HANDLING: Check `hasAudio` on uploaded clips above! If the user asks to use a clip's audio, call `const buf = runtime.extractAudio(clips[idx]); if (buf) runtime.setAudioBuffer(buf);` inside `init(clips)`. Only if no clip audio is used AND the prompt implies music/sound, you MAY synthesize an `AudioBuffer` via `OfflineAudioContext` and pass it to `runtime.setAudioBuffer(...)`."
-            }
-        ) + trackingLines + listOf(
+            if (outputMode == OutputMode.VIDEO) {
+                if (customAudioDurationSec > 0.05f) {
+                    "ATTACHED CUSTOM AUDIO: \"$customAudioName\" (${"%.2f".format(customAudioDurationSec)}s). Detected beat peaks (sec): $customAudioBeats"
+                } else {
+                    "AUDIO HANDLING: Check `hasAudio` on uploaded clips above! If the user asks to use a clip's audio, call `const buf = runtime.extractAudio(clips[idx]); if (buf) runtime.setAudioBuffer(buf);` inside `init(clips)`. Only if no clip audio is used AND the prompt implies music/sound, you MAY synthesize an `AudioBuffer` via `OfflineAudioContext` and pass it to `runtime.setAudioBuffer(...)`."
+                }
+            } else null
+        ) + imageModeHeader + trackingLines + listOf(
             "",
             GeminiPrompts.RUNTIME_DOC_STRING,
             "",
             GeminiPrompts.ENGINE_SELECTION_RULES,
             "",
             "CAPABILITIES & QUALITY RULES (NOTHING HARDCODED — BUILD EVERYTHING DYNAMICALLY):",
-            "1. ASPECT RATIO & DURATION: Choose `aspectWidth`, `aspectHeight`, and `totalDurationSec` in JSON based on the user's prompt & assets (e.g., if user uploaded a clip like ${firstAsset?.let { "${it.width}x${it.height}" } ?: "9:16"}, match its aspect ratio; if user asks for a cinematic anime landscape scene, use 16:9; for reels/shorts use 9:16; suggested duration ~${defaultDur}s unless prompt specifies otherwise).",
+            "1. ASPECT RATIO & DURATION: Choose `aspectWidth`, `aspectHeight`, and `totalDurationSec` in JSON based on the user's prompt & assets (e.g., if user uploaded a clip like ${firstAsset?.let { "${it.width}x${it.height}" } ?: "9:16"}, match its aspect ratio; if user asks for a cinematic anime landscape scene, use 16:9; for reels/shorts use 9:16; suggested duration ~${defaultDur}s unless prompt specifies otherwise).${if (outputMode == OutputMode.IMAGE) " In Still Image Mode, set totalDurationSec: 1.0." else ""}",
             "2. FULL-FRAME VIDEO PREVIEW NOTE: Every video contact sheet attached shows 4 labeled timestamps of ONE full-screen video (NOT a 4-quadrant split video unless raw frames themselves contain visible split borders).",
             "3. NO STRETCHED PANELS: Always draw images/videos inside panels with `runtime.drawCover(ctx, frame, x, y, w, h, zoom)` — NEVER raw stretched `ctx.drawImage(...)`!",
             "4. SHADERS & MULTI-STRAND EFFECTS: Use `runtime.runShader(...)` for blurs, bloom, glows, and color grading; use 6-10 layered additive (`lighter`) curves for light trails/wisps. PREMULTIPLIED ALPHA GLSL: On transparent shader outputs (`gl_FragColor = vec4(rgb, a)`), RGB MUST NEVER exceed Alpha (`rgb <= vec3(a)`). Always ensure `vec3 outRgb = clamp(rgb, 0.0, 1.0) * a; gl_FragColor = vec4(outRgb, a);` so glow/erosion edges never glitch into teal-green!",
