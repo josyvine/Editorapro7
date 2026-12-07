@@ -2,6 +2,8 @@ package com.vineyard.editoraPRO.app.domain.engine
 
 import com.vineyard.editoraPRO.app.data.model.ClipAsset
 import com.vineyard.editoraPRO.app.data.model.ClipTrackingReport
+import com.vineyard.editoraPRO.app.data.model.ImageExportFormat
+import com.vineyard.editoraPRO.app.data.model.OutputMode
 import com.vineyard.editoraPRO.app.data.model.Stage2PlanResult
 import com.vineyard.editoraPRO.app.data.model.TrackingExportFormatter
 import com.vineyard.editoraPRO.app.data.remote.GeminiClient
@@ -17,6 +19,7 @@ data class ParsedExternalScript(
 /**
  * Generates self-contained app SDK prompt packs for external Google AI Studio Web sessions
  * and parses imported edit scripts cleanly offline (zero API calls).
+ * Supports both Video Mode (MP4) and Image Mode (still image in original PNG/JPEG format).
  */
 object ExternalStudioScriptHelper {
 
@@ -34,7 +37,9 @@ object ExternalStudioScriptHelper {
         customAudioDurationSec: Float,
         customAudioBeats: List<Double>,
         refTracking: ClipTrackingReport? = null,
-        userClipTracking: List<ClipTrackingReport> = emptyList()
+        userClipTracking: List<ClipTrackingReport> = emptyList(),
+        outputMode: OutputMode = OutputMode.VIDEO,
+        imageFormat: ImageExportFormat = ImageExportFormat.PNG
     ): String {
         val clipManifest = if (clips.isEmpty()) {
             listOf(
@@ -70,7 +75,9 @@ object ExternalStudioScriptHelper {
             ).joinToString("\n")
         }
 
-        val audioBlock = if (customAudioDurationSec > 0.05f) {
+        val audioBlock = if (outputMode == OutputMode.IMAGE) {
+            "AUDIO: None (Still Image Mode — skip audio extraction and synthesis)."
+        } else if (customAudioDurationSec > 0.05f) {
             "CUSTOM AUDIO ATTACHED IN APP: \"$customAudioName\" (${"%.2f".format(customAudioDurationSec)}s), beats(sec)=$customAudioBeats"
         } else {
             listOf(
@@ -99,11 +106,33 @@ object ExternalStudioScriptHelper {
             emptyList()
         }
 
+        val imageModeBlock = if (outputMode == OutputMode.IMAGE) {
+            listOf(
+                "",
+                "STILL IMAGE MODE DIRECTIVE (TARGET FORMAT: ${imageFormat.label}):",
+                "- You are generating a single static edited image rendered at t = 0 (totalDurationSec: 1.0, 1 segment).",
+                if (imageFormat == ImageExportFormat.PNG) {
+                    "- PNG TRANSPARENCY: The output will be exported as a transparent PNG. If the user prompt requests background removal, cutout, or isolating a subject without adding a replacement backdrop, DO NOT draw an opaque background fillRect (solid black/white) on ctx so the PNG retains genuine transparent alpha."
+                } else {
+                    "- JPEG COMPOSITING: The output will be exported as JPEG. Paint a clean, complete background layer behind any cutouts so there are no unrendered/black holes."
+                },
+                "- Focus on high-quality compositing, subject cutouts (via runtime.segmentSam), color grading, and framing. Skip timeline transitions, audio sync, and loops."
+            )
+        } else {
+            emptyList()
+        }
+
+        val roleHeader = if (outputMode == OutputMode.IMAGE) {
+            "You are an expert AI Visual Director, WebGL2/OpenGL ES 3.0 Shader Artist & Real-Time Canvas2D Compositor generating a runnable still image edit script for my Android app (EditoraPRO / QuickJS Engine)."
+        } else {
+            "You are an expert AI Video Editor, WebGL2/OpenGL ES 3.0 Shader Engineer & Real-Time Canvas2D Director generating a runnable script for my Android app (EditoraPRO / QuickJS Engine)."
+        }
+
         return (listOf(
-            "You are an expert AI Video Editor, WebGL2/OpenGL ES 3.0 Shader Engineer & Real-Time Canvas2D Director generating a runnable script for my Android app (EditoraPRO / QuickJS Engine).",
+            roleHeader,
             "",
             "USER PROMPT / EDIT INSTRUCTIONS (HIGHEST PRIORITY):",
-            "\"${userPrompt.ifBlank { "Analyze the reference video A-to-Z (cuts, beats, transitions, effects, grading, cutouts) and recreate it 1:1 using my aligned user media, or create a dynamic rhythm edit if no reference is attached." }}\"",
+            "\"${userPrompt.ifBlank { if (outputMode == OutputMode.IMAGE) "Create a visually polished still image edit from the aligned user media" else "Analyze the reference video A-to-Z (cuts, beats, transitions, effects, grading, cutouts) and recreate it 1:1 using my aligned user media, or create a dynamic rhythm edit if no reference is attached." }}\"",
             "",
             "ALIGNED USER MEDIA ORDER (${clips.size} item(s), clipIndex 0..${max(0, clips.size - 1)} — preserve exact filename & beginning-to-end alignment):",
             clipManifest,
@@ -112,7 +141,7 @@ object ExternalStudioScriptHelper {
             refBlock,
             "",
             audioBlock
-        ) + trackingLines + listOf(
+        ) + imageModeBlock + trackingLines + listOf(
             "",
             GeminiPrompts.RUNTIME_DOC_STRING,
             "",
@@ -123,8 +152,8 @@ object ExternalStudioScriptHelper {
             "2. NO STRETCHED/SQUASHED PANELS: Always draw images/videos using `runtime.drawCover(ctx, frame, x, y, w, h, zoom)` — NEVER raw stretched `ctx.drawImage(...)`!",
             "3. DYNAMIC SEGMENTATION CHOICE: Decide dynamically between `runtime.segmentMediaPipe` vs `runtime.segmentSam` (pass `{}` for zero-click auto-prompt, or `runtime.detectBoxes` + `runtime.segmentSam` for multi-subject scenes) per the Engine Selection Rules & User Prompt above — never hardcode! For still photos, `runtime.segmentSam(...)` automatically routes through the universal Slot 1 vision engine (or built-in EdgeSAM fallback if empty). Reuse a single consistent `(segW, segH)` per clip so mask caching is 100% instantaneous!",
             "4. SHADERS & COMPOSITING ISOLATION: Use `await runtime.runShader(...)` for FBM procedural skies/smoke, motion blur, bloom, flashes, and grading. PREMULTIPLIED ALPHA GLSL: On transparent shader outputs (`gl_FragColor = vec4(rgb, a)`), RGB MUST NEVER exceed Alpha (`rgb <= vec3(a)`). Always ensure `vec3 outRgb = clamp(rgb, 0.0, 1.0) * a; gl_FragColor = vec4(outRgb, a);` so glow/erosion edges never glitch into teal-green! Always perform `source-in`/`destination-in` tinting on an isolated `runtime.getCanvas(...)`, never directly on main `ctx`.",
-            "5. RESOLUTION-INDEPENDENT SCALING & TIMING: Compute every size, coordinate, lineWidth, and font proportionally from `(width, height)`. Parameter `t` is in seconds (`0..duration`); never multiply `t * duration`.",
-            "6. APP TECHNICAL VALIDATION COMPLIANCE: The app automatically validates 8-14 test frames across `0..duration`. Your rendered frames must contain real visible, non-black, non-uniform content (`nonBlackPct >= 1% && flatPct < 96%`). Always draw background visuals on `ctx` first!",
+            "5. RESOLUTION-INDEPENDENT SCALING & TIMING: Compute every size, coordinate, lineWidth, and font proportionally from `(width, height)`. Parameter `t` is in seconds (`0..duration`); never multiply `t * duration`.${if (outputMode == OutputMode.IMAGE) " In Still Image Mode, set totalDurationSec: 1.0." else ""}",
+            "6. APP TECHNICAL VALIDATION COMPLIANCE: The app automatically validates test frames. Your rendered output must contain real visible, non-black, non-uniform content (`nonBlackPct >= 1% && flatPct < 96%`). Always draw background visuals on `ctx` first (unless delivering a transparent PNG cutout)!",
             "7. SELF-CONTAINED SCRIPT: Include any helper functions directly in the script so it runs standalone in QuickJS without external imports.",
             "",
             "EXACT OUTPUT FORMAT (DO NOT SKIP MARKERS):",
