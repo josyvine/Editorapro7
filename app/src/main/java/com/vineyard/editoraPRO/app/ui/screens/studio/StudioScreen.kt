@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vineyard.editoraPRO.app.data.model.AppState
 import com.vineyard.editoraPRO.app.data.model.MaskPinMode
+import com.vineyard.editoraPRO.app.data.model.OutputMode
 import com.vineyard.editoraPRO.app.ui.theme.EditoraAccent
 import com.vineyard.editoraPRO.app.ui.theme.EditoraAccentCyan
 import com.vineyard.editoraPRO.app.ui.theme.EditoraBorder
@@ -93,6 +94,9 @@ fun StudioScreen(
     onToggleIncludeTracking: (Boolean) -> Unit = {},
     onGetRefTrackingText: () -> String = { "" },
     onGetTrackingExportText: () -> String = { "" },
+    onSelectOutputMode: (OutputMode) -> Unit = {},
+    onExportImage: () -> Unit = {},
+    onSaveImageToGallery: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -146,7 +150,8 @@ fun StudioScreen(
                 onAnalyzeClipsTracking = onAnalyzeClipsTracking,
                 onCancelTracking = onCancelTracking,
                 onToggleIncludeTracking = onToggleIncludeTracking,
-                onGetTrackingExportText = onGetTrackingExportText
+                onGetTrackingExportText = onGetTrackingExportText,
+                onSelectOutputMode = onSelectOutputMode
             )
             else -> Step3ExportPane(
                 state = state,
@@ -169,7 +174,9 @@ fun StudioScreen(
                 onSetMaskPinMode = onSetMaskPinMode,
                 onAddMaskPin = onAddMaskPin,
                 onUndoMaskPin = onUndoMaskPin,
-                onClearMaskPins = onClearMaskPins
+                onClearMaskPins = onClearMaskPins,
+                onExportImage = onExportImage,
+                onSaveImageToGallery = onSaveImageToGallery
             )
         }
     }
