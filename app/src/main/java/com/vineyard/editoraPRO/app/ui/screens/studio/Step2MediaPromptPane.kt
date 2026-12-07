@@ -56,7 +56,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -700,7 +699,7 @@ fun Step2MediaPromptPane(
 
 private fun buildTrackingBadgeText(state: AppState): String {
     if (!state.includeTrackingInPrompts) return "Tracking: Off"
-    val refTrack = state.refTrackingReport != null
+    val refTracked = state.refTrackingReport != null
     val clipTrackedCount = state.userClips.count { state.userClipTrackingReports.containsKey(it.id) }
     return when {
         refTracked && clipTrackedCount > 0 -> "Tracking: Ref + $clipTrackedCount clip(s)"
