@@ -17,6 +17,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -214,13 +215,67 @@ object FrameExtractor {
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
-    fun measureFrameStats(source: Bitmap): FramePixelStats {
+    fun bitmapToPngBase64(bitmap: Bitmap): String {
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    fun measureFrameStats(source: Bitmap, alphaAware: Boolean = false): FramePixelStats {
         val pw = 48
         val ph = 85
         val probe = Bitmap.createScaledBitmap(source, pw, ph, true)
         val pixels = IntArray(pw * ph)
         probe.getPixels(pixels, 0, pw, 0, 0, pw, ph)
         if (probe !== source) probe.recycle()
+
+        val total = pixels.size
+
+        if (alphaAware) {
+            var visibleCount = 0
+            var sumVisR = 0L
+            var sumVisG = 0L
+            var sumVisB = 0L
+            for (px in pixels) {
+                val a = (px ushr 24) and 0xFF
+                if (a > 15) {
+                    visibleCount++
+                    sumVisR += (px shr 16) and 0xFF
+                    sumVisG += (px shr 8) and 0xFF
+                    sumVisB += px and 0xFF
+                }
+            }
+
+            if (visibleCount == 0) {
+                return FramePixelStats(nonBlackPct = 0, flatPct = 100, avgR = 0, avgG = 0, avgB = 0)
+            }
+
+            // If transparent PNG background exists alongside visible pixels, evaluate flatness over visible subject pixels only
+            if (visibleCount < total) {
+                val avgR = (sumVisR / visibleCount).toInt()
+                val avgG = (sumVisG / visibleCount).toInt()
+                val avgB = (sumVisB / visibleCount).toInt()
+                var flatVisible = 0
+                for (px in pixels) {
+                    val a = (px ushr 24) and 0xFF
+                    if (a > 15) {
+                        val r = (px shr 16) and 0xFF
+                        val g = (px shr 8) and 0xFF
+                        val b = px and 0xFF
+                        if (abs(r - avgR) + abs(g - avgG) + abs(b - avgB) <= 18) {
+                            flatVisible++
+                        }
+                    }
+                }
+                return FramePixelStats(
+                    nonBlackPct = ((visibleCount * 100f) / total).roundToInt(),
+                    flatPct = ((flatVisible * 100f) / visibleCount).roundToInt(),
+                    avgR = avgR,
+                    avgG = avgG,
+                    avgB = avgB
+                )
+            }
+        }
 
         var nonBlack = 0
         var sumR = 0L
@@ -237,7 +292,6 @@ object FrameExtractor {
             sumB += b
         }
 
-        val total = pixels.size
         val avgR = (sumR / total).toInt()
         val avgG = (sumG / total).toInt()
         val avgB = (sumB / total).toInt()
@@ -247,7 +301,7 @@ object FrameExtractor {
             val r = (px shr 16) and 0xFF
             val g = (px shr 8) and 0xFF
             val b = px and 0xFF
-            if (kotlin.math.abs(r - avgR) + kotlin.math.abs(g - avgG) + kotlin.math.abs(b - avgB) <= 18) {
+            if (abs(r - avgR) + abs(g - avgG) + abs(b - avgB) <= 18) {
                 flatCount++
             }
         }
